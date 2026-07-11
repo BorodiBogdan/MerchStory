@@ -17,7 +17,7 @@ internal static class CannedCatalogAsset
             return null;
         }
 
-        string path = ResolveAssetPath();
+        string? path = ResolveAssetPath();
         if (path is null)
         {
             return null;
@@ -59,7 +59,7 @@ internal static class CannedCatalogAsset
             return AssetPath;
         }
 
-        string probe = AppContext.BaseDirectory;
+        string? probe = AppContext.BaseDirectory;
         for (int i = 0; i < 6 && probe is not null; i++)
         {
             string candidate = Path.Combine(probe, AssetPath);

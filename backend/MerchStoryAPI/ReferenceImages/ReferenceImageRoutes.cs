@@ -14,12 +14,12 @@ namespace MerchStoryAPI.ReferenceImages;
 
 public static class ReferenceImageRoutes
 {
-    private static readonly TimeSpan ReferenceSasTtl = TimeSpan.FromMinutes(15);
-
-    // Cache key + TTL for the shared category tree (GET /reference-images/categories).
+    // Cache key for the shared category tree (GET /reference-images/categories).
     // Explicitly invalidated whenever a category-mutating admin write completes;
-    // the TTL is just a safety net for out-of-band DB changes.
+    // the TTL below is just a safety net for out-of-band DB changes.
     private const string CategoryTreeCacheKey = "catalog:categories";
+
+    private static readonly TimeSpan ReferenceSasTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan CategoryTreeCacheTtl = TimeSpan.FromHours(6);
 
     // Matches ASP.NET Core's default minimal-API JSON options (camelCase property
