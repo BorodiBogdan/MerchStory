@@ -1,10 +1,12 @@
 using System.IO.Compression;
+using System.Text.Json;
 using MerchStoryAPI.Categories;
 using MerchStoryAPI.Data;
 using MerchStoryAPI.Models;
 using MerchStoryAPI.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
 using Pgvector;
 using Pgvector.EntityFrameworkCore;
 
@@ -13,6 +15,17 @@ namespace MerchStoryAPI.ReferenceImages;
 public static class ReferenceImageRoutes
 {
     private static readonly TimeSpan ReferenceSasTtl = TimeSpan.FromMinutes(15);
+
+    // Cache key + TTL for the shared category tree (GET /reference-images/categories).
+    // Explicitly invalidated whenever a category-mutating admin write completes;
+    // the TTL is just a safety net for out-of-band DB changes.
+    private const string CategoryTreeCacheKey = "catalog:categories";
+    private static readonly TimeSpan CategoryTreeCacheTtl = TimeSpan.FromHours(6);
+
+    // Matches ASP.NET Core's default minimal-API JSON options (camelCase property
+    // names) so the cached JSON is byte-for-byte what Results.Ok(...) would have
+    // produced — the frontend expects camelCase and silently gets `undefined` otherwise.
+    private static readonly JsonSerializerOptions CategoryTreeJsonOptions = new(JsonSerializerDefaults.Web);
 
     public static void MapReferenceImageEndpoints(this WebApplication app)
     {
@@ -24,6 +37,7 @@ public static class ReferenceImageRoutes
             AppDbContext db,
             IClipEmbeddingService clipService,
             IBlobStorage blobs,
+            IDistributedCache cache,
             ILogger<Program> logger,
             CancellationToken ct) =>
         {
@@ -82,6 +96,7 @@ public static class ReferenceImageRoutes
 
             db.ReferenceImages.Add(referenceImage);
             await db.SaveChangesAsync(ct);
+            await cache.RemoveAsync(CategoryTreeCacheKey, ct);
 
             string? categoryPath = await LoadCategoryPathAsync(db, categoryId);
 
@@ -98,6 +113,7 @@ public static class ReferenceImageRoutes
             AppDbContext db,
             IClipEmbeddingService clipService,
             IBlobStorage blobs,
+            IDistributedCache cache,
             ILogger<Program> logger,
             CancellationToken ct) =>
         {
@@ -241,6 +257,8 @@ public static class ReferenceImageRoutes
                 failed += batchFailed;
             }
 
+            await cache.RemoveAsync(CategoryTreeCacheKey, ct);
+
             return Results.Ok(new ImportZipResponse(imported, skipped, failed, errors));
         })
         .RequireAuthorization("AdminOnly")
@@ -248,13 +266,22 @@ public static class ReferenceImageRoutes
         .WithMetadata(new RequestSizeLimitAttribute(500_000_000))
         .WithMetadata(new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 500_000_000 });
 
-        // Authenticated endpoint — list the full category tree (used by the upload picker)
-        group.MapGet("/categories", async (AppDbContext db) =>
+        // Authenticated endpoint — list the full category tree (used by the upload picker).
+        // Cache-aside over the shared, admin-curated category tree: cheap to serve from
+        // Redis since every tenant reads the same data, invalidated on the admin write
+        // paths above so writers never see stale trees.
+        group.MapGet("/categories", async (AppDbContext db, IDistributedCache cache, CancellationToken ct) =>
         {
+            string? cached = await cache.GetStringAsync(CategoryTreeCacheKey, ct);
+            if (cached is not null)
+            {
+                return Results.Content(cached, "application/json");
+            }
+
             var all = await db.Categories
                 .OrderBy(c => c.Name)
                 .Select(c => new { c.Id, c.Name, c.ParentCategoryId })
-                .ToListAsync();
+                .ToListAsync(ct);
 
             var byParent = all
                 .GroupBy(c => c.ParentCategoryId)
@@ -272,7 +299,14 @@ public static class ReferenceImageRoutes
                 ? rootList.Select(r => Build(r.Id, r.Name)).ToList()
                 : new List<CategoryNode>();
 
-            return Results.Ok(roots);
+            string json = JsonSerializer.Serialize(roots, CategoryTreeJsonOptions);
+            await cache.SetStringAsync(
+                CategoryTreeCacheKey,
+                json,
+                new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = CategoryTreeCacheTtl },
+                ct);
+
+            return Results.Content(json, "application/json");
         }).RequireAuthorization();
 
         // User endpoint — search for visually similar reference images

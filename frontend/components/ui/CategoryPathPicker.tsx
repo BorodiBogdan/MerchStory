@@ -21,11 +21,11 @@ const LEVEL_KEYS = [
 ] as const;
 
 function findChildrenAt(roots: ReferenceCategoryNode[], path: string[]): ReferenceCategoryNode[] {
-  let level = roots;
+  let level = roots ?? [];
   for (const segment of path) {
     const match = level.find((n) => n.name === segment);
     if (!match) return [];
-    level = match.children;
+    level = match.children ?? [];
   }
   return level;
 }
