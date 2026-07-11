@@ -13,7 +13,7 @@ test('registration creates an account and enters onboarding', async ({ page, moc
   await typeInto(page, 'Password input', 'Test1234!', true);
   await typeInto(page, 'Confirm password input', 'Test1234!');
 
-  const submit = page.getByLabel('Create account', { exact: true });
+  const submit = page.getByLabel('Creează cont', { exact: true });
   await expect(submit).toBeEnabled();
   await submit.click();
 

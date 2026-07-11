@@ -633,6 +633,12 @@ public static class ImageGenerationRoutes
     {
         try
         {
+            IResult? canned = await CannedCatalogAsset.TryServeAsync(request.Products!, charge?.NewBalance);
+            if (canned is not null)
+            {
+                return canned;
+            }
+
             CatalogImageRequest preserveRequest = request.ToServiceRequest(
                 brandContext,
                 logoBase64,

@@ -4,6 +4,7 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 
 namespace MerchStoryAPI.Print;
 
@@ -73,10 +74,12 @@ public sealed class RealEsrganUpscaler : IUpscaler, IDisposable
             _ => null,
         };
 
+        // When the ONNX model isn't loaded, fall back to a high-quality Lanczos
+        // resample so print still yields a correctly-sized, print-ready image
+        // rather than failing the whole render.
         if (session is null)
         {
-            throw new UpscalerUnavailableException(
-                $"Real-ESRGAN x{scaleFactor} model is not loaded.");
+            return await Task.Run(() => LanczosUpscale(imageBytes, scaleFactor), ct).ConfigureAwait(false);
         }
 
         await this.semaphore.WaitAsync(ct).ConfigureAwait(false);
@@ -96,6 +99,27 @@ public sealed class RealEsrganUpscaler : IUpscaler, IDisposable
         this.x2Session?.Dispose();
         this.x4Session?.Dispose();
         this.semaphore.Dispose();
+    }
+
+    // CPU-only fallback used when the Real-ESRGAN ONNX model isn't available.
+    // Lanczos gives a sharper result than bilinear/bicubic at the same size,
+    // so prints stay legible even without the neural upscaler.
+    private static byte[] LanczosUpscale(byte[] imageBytes, int scale)
+    {
+        using Image<Rgb24> image = Image.Load<Rgb24>(imageBytes);
+        int outW = image.Width * scale;
+        int outH = image.Height * scale;
+
+        image.Mutate(ctx => ctx.Resize(new ResizeOptions
+        {
+            Size = new Size(outW, outH),
+            Sampler = KnownResamplers.Lanczos3,
+            Mode = ResizeMode.Stretch,
+        }));
+
+        using var ms = new MemoryStream();
+        image.Save(ms, new PngEncoder());
+        return ms.ToArray();
     }
 
     private static byte[] RunInference(InferenceSession session, byte[] imageBytes, int scale, CancellationToken ct)
