@@ -22,6 +22,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -203,6 +204,40 @@ if (!string.IsNullOrEmpty(builder.Configuration["Azure:BlobServiceUri"]))
 }
 
 builder.Services.AddSingleton<IBlobStorage, AzureBlobStorage>();
+
+// Distributed cache backing the shared reference catalogue (category tree).
+// Azure Managed Redis in prod, authenticated via the Container App's managed
+// identity (Redis:HostName from Key Vault, DefaultAzureCredential — same
+// pattern as Blob Storage/Key Vault, since the database has access keys
+// disabled). A plain local Redis container in dev (docker-compose /
+// ConnectionStrings:Redis, no auth). Falls back to an in-memory cache when
+// neither is configured, so the offline Testing environment never reaches
+// out to Redis.
+string? redisHostName = builder.Configuration["Redis:HostName"];
+string? redisConnectionString = builder.Configuration.GetConnectionString("Redis");
+if (!string.IsNullOrEmpty(redisHostName))
+{
+    builder.Services.AddStackExchangeRedisCache(options =>
+    {
+        ConfigurationOptions configurationOptions = ConfigurationOptions.Parse($"{redisHostName}:10000");
+        configurationOptions.ConfigureForAzureWithTokenCredentialAsync(new DefaultAzureCredential())
+            .GetAwaiter().GetResult();
+        options.ConfigurationOptions = configurationOptions;
+        options.InstanceName = "merchstory:";
+    });
+}
+else if (!string.IsNullOrEmpty(redisConnectionString))
+{
+    builder.Services.AddStackExchangeRedisCache(options =>
+    {
+        options.Configuration = redisConnectionString;
+        options.InstanceName = "merchstory:";
+    });
+}
+else
+{
+    builder.Services.AddDistributedMemoryCache();
+}
 
 builder.Services.AddMerchStoryImageGeneration(builder.Configuration);
 builder.Services.AddMerchStoryRecommendations(builder.Configuration);
